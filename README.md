@@ -2,6 +2,17 @@
 
 Shared OpenAPI contract for the Task Manager backend and frontend.
 
+## v1.17.12
+
+- Remove `mobileAppVersion` from `UpdateUserPreferencesRequest` and its `anyOf`; device app version is sent only via `X-App-Version`
+- Remove user-level `notificationEnabled`, `notificationTime`, and `mobileAppVersion` from `User` and `UserPreferencesResponse` (reminder settings live on `UserDevice` / `device`)
+- Preferences call occasions include completing or skipping onboarding / personal intro; those timestamps are sent only for that event
+- `PATCH /users/me/preferences`: require `X-Device-Id` and `X-Device-Platform` on every call; allow all existing device headers; omit unknown optionals (do not send null)
+- `X-Device-Model` remains formally optional; required for ANDROID/IOS via backend validation; optional for WEB
+- Create or update `UserDevice` on `(userId, deviceId)` and store all transmitted header device info; omitted optionals do not overwrite
+- Body `notificationEnabled` / `notificationTime` map to `UserDevice.notificationsEnabled` / `UserDevice.notificationTime`; language, timezone, and onboarding stay user-level and do not require device creation by themselves
+- Device upsert and all preference changes share one transaction; platform/model conflicts reuse `409`; required body unchanged; no regular mandatory calls
+
 ## v1.17.11
 
 - Auth OTP endpoints: optional `X-Device-OS-Name`; `UserDevice` adds nullable `osName`

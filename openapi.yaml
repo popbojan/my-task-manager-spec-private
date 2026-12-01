@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Task Manager API
-  version: 1.17.11
+  version: 1.17.12
 
 paths:
   /users/me:
@@ -110,28 +110,42 @@ paths:
       summary: Update current user's preferences
       operationId: updateUserPreferences
       description: >
-        Updates user preferences for the authenticated user. Requires a
-        non-empty JSON body with at least one supported preference field
-        (missing body, null, and {} are rejected). Does not create devices and
-        does not change platform. Optional X-Device-Id identifies an already
-        registered device. Of device metadata, only X-App-Version,
-        X-Device-OS-Version, and X-Device-Browser-Version may update that
-        device (appVersion, osVersion, browserVersion). Manufacturer, model,
-        OS name, and browser name are not updated here. Omitted headers leave
-        stored values unchanged. Body mobileAppVersion updates only
-        User.mobileAppVersion. Clients call this endpoint when language,
-        timezone, app version, OS version, or browser version changed, or on
-        explicit profile changes including notification settings. An OS- or
-        browser-version change is sent with X-Device-Id and the corresponding
-        version header plus a required preference body field (e.g. language or
-        timezone). Unchanged values may still be sent. Stored preference values
-        are updated only when they differ from submitted values.
+        Updates preferences for the authenticated user. Requires a non-empty
+        JSON body with at least one supported preference field (missing body,
+        null, and {} are rejected). X-Device-Id and X-Device-Platform are
+        required on every call. X-Device-Model is formally optional but
+        required for ANDROID and IOS (400 if missing); for WEB it remains
+        optional. All other device headers may be sent when known; clients omit
+        unknown optional values rather than sending null. The device for
+        (userId, deviceId) is created or updated and all transmitted device
+        information from the headers is stored. Omitted optional headers do not
+        overwrite stored values. Body notificationEnabled and notificationTime
+        update UserDevice.notificationsEnabled and UserDevice.notificationTime.
+        Language, timezone, and onboarding
+        fields remain on the user and do not require UserDevice creation by
+        themselves. Device create/update and all preference changes run in the
+        same transaction: on any error, no changes are applied. Device app
+        version is sent only via X-App-Version. Platform and model conflicts
+        yield 409 DEVICE_PLATFORM_MISMATCH or DEVICE_MODEL_MISMATCH with no
+        changes. Clients call this endpoint when language, timezone, device
+        metadata, or versions changed; when completing or skipping onboarding
+        or the personal intro; or on explicit profile/notification changes —
+        not on every start or foreground return. Onboarding and personal-intro
+        timestamps are sent only for that event. Unchanged values may still be
+        sent. User and UserPreferencesResponse no longer include user-level
+        notificationEnabled, notificationTime, or mobileAppVersion; per-device
+        reminder settings are returned on device.
       security:
         - bearerAuth: [ ]
       parameters:
-        - $ref: '#/components/parameters/XDeviceId'
+        - $ref: '#/components/parameters/XDeviceIdPreferences'
+        - $ref: '#/components/parameters/XDevicePlatformPreferences'
         - $ref: '#/components/parameters/XAppVersion'
+        - $ref: '#/components/parameters/XDeviceManufacturer'
+        - $ref: '#/components/parameters/XDeviceModel'
+        - $ref: '#/components/parameters/XDeviceOsName'
         - $ref: '#/components/parameters/XDeviceOsVersion'
+        - $ref: '#/components/parameters/XDeviceBrowserName'
         - $ref: '#/components/parameters/XDeviceBrowserVersion'
       requestBody:
         required: true
@@ -149,8 +163,9 @@ paths:
         '400':
           description: >
             Bad Request (e.g. missing body, null body, empty object {}, no
-            supported preference field, invalid language, timezone,
-            notificationTime, or X-App-Version).
+            supported preference field, missing X-Device-Id or
+            X-Device-Platform, ANDROID/IOS without X-Device-Model, invalid
+            language, timezone, notificationTime, or device header value).
           content:
             application/json:
               schema:
@@ -161,6 +176,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/AuthDeviceConflict'
         '500':
           description: Internal Server Error
           content:
@@ -1140,8 +1157,8 @@ components:
         and POST /auth/login-with-otp, required with X-Device-Platform whenever
         any device header is sent; for ANDROID or IOS, X-Device-Model is also
         required. On GET /users/me, when any of X-Device-Id or X-Device-Platform
-        is sent, both must be present. On PATCH /users/me/preferences identifies
-        an already registered device; does not create a device.
+        is sent, both must be present. Required on every
+        PATCH /users/me/preferences call.
       example: '6f1d2c3a-8b4e-4f91-9c0a-1e2d3f4a5b6c'
     XDeviceIdRequired:
       name: X-Device-Id
@@ -1155,6 +1172,19 @@ components:
         GET /reminder-command-outbox. Scopes the response to this device;
         unknown or unassigned values yield an empty list.
       example: '6f1d2c3a-8b4e-4f91-9c0a-1e2d3f4a5b6c'
+    XDeviceIdPreferences:
+      name: X-Device-Id
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 1
+      description: >
+        Client-generated durable device identifier. Required on every
+        PATCH /users/me/preferences call. Identifies the device for
+        create-or-update on (userId, deviceId); transmitted device headers are
+        stored on that UserDevice.
+      example: '6f1d2c3a-8b4e-4f91-9c0a-1e2d3f4a5b6c'
     XDevicePlatform:
       name: X-Device-Platform
       in: header
@@ -1165,8 +1195,20 @@ components:
         Client platform. Used on POST /auth/request-otp, POST
         /auth/login-with-otp, and GET /users/me. Required with X-Device-Id
         whenever any device header is sent on the OTP endpoints; for ANDROID or
-        IOS, X-Device-Model is also required. Not used on PATCH
-        /users/me/preferences.
+        IOS, X-Device-Model is also required. Required on every
+        PATCH /users/me/preferences call.
+      example: ANDROID
+    XDevicePlatformPreferences:
+      name: X-Device-Platform
+      in: header
+      required: true
+      schema:
+        $ref: '#/components/schemas/DevicePlatform'
+      description: >
+        Client platform. Required on every PATCH /users/me/preferences call.
+        Must match a stored platform for (userId, deviceId) when the device
+        already exists (409 DEVICE_PLATFORM_MISMATCH otherwise). For ANDROID or
+        IOS, X-Device-Model is also required (400 if missing).
       example: ANDROID
     XAppVersion:
       name: X-App-Version
@@ -1178,9 +1220,10 @@ components:
       description: >
         Optional app or web client version (e.g. semver). Updates only
         UserDevice.appVersion. Used on POST /auth/request-otp, POST
-        /auth/login-with-otp, and PATCH /users/me/preferences (existing device
-        only). Omitted values do not overwrite a stored appVersion; a newly
-        created device without this header has appVersion null.
+        /auth/login-with-otp, and PATCH /users/me/preferences. On preferences,
+        stored with the create-or-update of (userId, deviceId). Omitted values
+        do not overwrite a stored appVersion; a newly created device without
+        this header has appVersion null. Clients omit this header when unknown.
       example: '1.4.0'
     XDeviceManufacturer:
       name: X-Device-Manufacturer
@@ -1191,10 +1234,12 @@ components:
         minLength: 1
       description: >
         Optional device manufacturer. Updates UserDevice.manufacturer on
-        POST /auth/request-otp and POST /auth/login-with-otp. Allowed together
-        with other WEB device metadata. Not used on PATCH /users/me/preferences.
+        POST /auth/request-otp, POST /auth/login-with-otp, and PATCH
+        /users/me/preferences. On preferences, stored with the create-or-update
+        of (userId, deviceId). Allowed together with other WEB device metadata.
         Omitted values do not overwrite a stored manufacturer; a newly created
-        device without this header has manufacturer null.
+        device without this header has manufacturer null. Clients omit this
+        header when unknown.
       example: Apple
     XDeviceModel:
       name: X-Device-Model
@@ -1204,13 +1249,15 @@ components:
         type: string
         minLength: 1
       description: >
-        Device model. Required with X-Device-Id and X-Device-Platform when
-        device headers are sent for ANDROID or IOS on POST /auth/request-otp
-        and POST /auth/login-with-otp. Optional for WEB and allowed together
-        with other WEB device metadata. Not used on PATCH /users/me/preferences.
-        Omitted values do not overwrite a stored model; a newly created device
-        without this header has model null. A previously unknown stored model
-        may be set later.
+        Device model. Formally optional. Required for ANDROID and IOS (backend
+        validates; 400 if missing) on POST /auth/request-otp, POST
+        /auth/login-with-otp, and PATCH /users/me/preferences when those
+        platforms are used. Optional for WEB and allowed together with other
+        WEB device metadata. On preferences, stored with the create-or-update
+        of (userId, deviceId). Omitted values do not overwrite a stored model;
+        a newly created device without this header has model null. A previously
+        unknown stored model may be set later. Clients omit this header when
+        unknown.
       example: iPhone 15
     XDeviceOsName:
       name: X-Device-OS-Name
@@ -1220,11 +1267,12 @@ components:
         type: string
         minLength: 1
       description: >
-        Optional OS name. Updates UserDevice.osName on POST /auth/request-otp
-        and POST /auth/login-with-otp only. Allowed for WEB, ANDROID and IOS.
-        Not used on PATCH /users/me/preferences. Omitted values do not
-        overwrite a stored osName; a newly created device without this header
-        has osName null.
+        Optional OS name. Updates UserDevice.osName on POST /auth/request-otp,
+        POST /auth/login-with-otp, and PATCH /users/me/preferences. Allowed for
+        WEB, ANDROID and IOS. On preferences, stored with the create-or-update
+        of (userId, deviceId). Omitted values do not overwrite a stored osName;
+        a newly created device without this header has osName null. Clients omit
+        this header when unknown.
       example: iOS
     XDeviceOsVersion:
       name: X-Device-OS-Version
@@ -1236,10 +1284,11 @@ components:
       description: >
         Optional OS version. Updates UserDevice.osVersion on
         POST /auth/request-otp, POST /auth/login-with-otp, and PATCH
-        /users/me/preferences (existing device identified by X-Device-Id).
-        Allowed together with other WEB device metadata on auth. Omitted values
-        do not overwrite a stored osVersion; a newly created device without
-        this header has osVersion null.
+        /users/me/preferences. On preferences, stored with the create-or-update
+        of (userId, deviceId). Allowed together with other WEB device metadata.
+        Omitted values do not overwrite a stored osVersion; a newly created
+        device without this header has osVersion null. Clients omit this header
+        when unknown.
       example: '17.4'
     XDeviceBrowserName:
       name: X-Device-Browser-Name
@@ -1250,10 +1299,12 @@ components:
         minLength: 1
       description: >
         Optional browser name. Updates UserDevice.browserName on
-        POST /auth/request-otp and POST /auth/login-with-otp. Allowed together
-        with other WEB device metadata. Not used on PATCH /users/me/preferences.
+        POST /auth/request-otp, POST /auth/login-with-otp, and PATCH
+        /users/me/preferences. Allowed together with other WEB device metadata.
+        On preferences, stored with the create-or-update of (userId, deviceId).
         Omitted values do not overwrite a stored browserName; a newly created
-        device without this header has browserName null.
+        device without this header has browserName null. Clients omit this
+        header when unknown.
       example: Chrome
     XDeviceBrowserVersion:
       name: X-Device-Browser-Version
@@ -1265,10 +1316,11 @@ components:
       description: >
         Optional browser version. Updates UserDevice.browserVersion on
         POST /auth/request-otp, POST /auth/login-with-otp, and PATCH
-        /users/me/preferences (existing device identified by X-Device-Id).
-        Allowed together with other WEB device metadata on auth. Omitted values
-        do not overwrite a stored browserVersion; a newly created device without
-        this header has browserVersion null.
+        /users/me/preferences. On preferences, stored with the create-or-update
+        of (userId, deviceId). Allowed together with other WEB device metadata.
+        Omitted values do not overwrite a stored browserVersion; a newly
+        created device without this header has browserVersion null. Clients omit
+        this header when unknown.
       example: '131.0.6778.86'
 
   responses:
@@ -1280,7 +1332,8 @@ components:
         does not conflict. No user or device changes are applied; on login a
         valid OTP is not consumed. Clients generate and persist a new
         installation UUID, then retry the same request once with that new
-        X-Device-Id. Do not retry indefinitely.
+        X-Device-Id. Do not retry indefinitely. Used by OTP auth endpoints and
+        PATCH /users/me/preferences.
       content:
         application/json:
           schema:
@@ -1483,8 +1536,7 @@ components:
           nullable: true
           description: >
             Device app/web version from X-App-Version. Null when never reported.
-            Distinct from User.mobileAppVersion. Omitting X-App-Version does not
-            clear a stored value.
+            Omitting X-App-Version does not clear a stored value.
           example: '1.4.0'
         manufacturer:
           type: string
@@ -1538,16 +1590,16 @@ components:
           type: boolean
           nullable: true
           description: >
-            Per-device notification preference. Not an OS permission. Null when
-            unset; independent of user-level notificationEnabled.
+            Per-device daily Today-board reminder toggle. Not an OS permission.
+            Null when unset. Written via preferences body notificationEnabled.
           example: true
         notificationTime:
           type: string
           nullable: true
           pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'
           description: >
-            Per-device local reminder time (HH:mm). Null when unset; independent
-            of user-level notificationTime.
+            Per-device local reminder time (HH:mm). Null when unset. Written via
+            preferences body notificationTime.
           example: '20:00'
 
     User:
@@ -1557,14 +1609,11 @@ components:
         - email
         - language
         - timezone
-        - notificationEnabled
-        - notificationTime
         - personalIntroSeenAt
         - mobileOnboardingSeenAt
         - webOnboardingSeenAt
         - personalFocusTaskName
         - personalFocusMotivation
-        - mobileAppVersion
         - device
       properties:
         id:
@@ -1582,23 +1631,6 @@ components:
             IANA timezone identifier currently stored for the user.
             Example: Europe/Berlin or America/New_York.
           example: Europe/Berlin
-        notificationEnabled:
-          type: boolean
-          description: >
-            Whether the user wants a global daily reminder to review the
-            Today (Mein Weg) board — independent of per-task reminders.
-            Defaults to true for new users.
-          example: true
-        notificationTime:
-          type: string
-          pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'
-          description: >
-            Local time of day (24-hour HH:mm) in the user's IANA timezone when
-            the global daily reminder should fire. Always set; defaults to
-            20:00 for new users. Remains stored and editable while
-            notificationEnabled is false so the user can prepare a time and
-            turn the reminder on later.
-          example: '20:00'
         personalIntroSeenAt:
           type: string
           format: date-time
@@ -1638,16 +1670,6 @@ components:
             Personal motivation ("why") captured during personal intro.
             Null until set.
           example: 'Ich möchte fließend sprechen können.'
-        mobileAppVersion:
-          type: string
-          minLength: 1
-          nullable: true
-          deprecated: true
-          description: >
-            Deprecated. Prefer UserDevice.appVersion via X-App-Version.
-            Last value from the mobileAppVersion preferences body field.
-            Null until set. Distinct from UserDevice.appVersion.
-          example: '1.2.3'
         device:
           nullable: true
           allOf:
@@ -1663,15 +1685,17 @@ components:
         Required non-empty JSON object with at least one supported preference
         field (anyOf). Unknown properties are rejected. Clients that previously
         sent webLastLoginAt must stop; login time is set only on successful OTP
-        login. Call when language, timezone, app version, OS version, or
-        browser version changed, or when the user explicitly changes
-        preferences (including notifications). For an OS- or browser-version
-        change, send X-Device-Id and the corresponding version header with at
-        least one preference field in the body (e.g. language or timezone).
-        Unchanged values may be included; regular start/foreground sync is not
-        required. New clients report device version via X-App-Version; body
-        mobileAppVersion remains for older clients and updates only
-        User.mobileAppVersion.
+        login. Call when language, timezone, device metadata, or versions
+        changed; when completing or skipping onboarding or the personal intro;
+        or when the user explicitly changes preferences (including
+        notifications). Onboarding and personal-intro timestamps are sent only
+        for that event. Unchanged values may be included; regular
+        start/foreground sync is not required. Language, timezone, and
+        onboarding remain on the user and do not require UserDevice creation by
+        themselves. Body notificationEnabled and notificationTime update only
+        UserDevice.notificationsEnabled and UserDevice.notificationTime.
+        Device create-or-update from headers and all preference changes share
+        one transaction. Device app version is sent only via X-App-Version.
       anyOf:
         - required: [ language ]
         - required: [ timezone ]
@@ -1680,7 +1704,6 @@ components:
         - required: [ personalIntroSeenAt ]
         - required: [ mobileOnboardingSeenAt ]
         - required: [ webOnboardingSeenAt ]
-        - required: [ mobileAppVersion ]
         - required: [ personalFocusTaskName ]
         - required: [ personalFocusMotivation ]
         - required: [ webLastSeenAt ]
@@ -1697,14 +1720,16 @@ components:
         notificationEnabled:
           type: boolean
           description: >
-            Enable or disable the daily Today-board reminder.
-            May be toggled independently of notificationTime.
+            Per-device daily Today-board reminder toggle. Stored as
+            UserDevice.notificationsEnabled for the request's device id. May be
+            toggled independently of notificationTime.
         notificationTime:
           type: string
           pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'
           description: >
-            Reminder time (HH:mm, user timezone). May be changed while
-            notificationEnabled is false.
+            Per-device reminder time (HH:mm, user timezone). Stored as
+            UserDevice.notificationTime for the request's device id. May be
+            changed while notificationEnabled is false.
           example: '14:45'
         personalIntroSeenAt:
           type: string
@@ -1720,14 +1745,7 @@ components:
           type: string
           format: date-time
           description: >
-            Send only when the user completes web onboarding.
-        mobileAppVersion:
-          type: string
-          minLength: 1
-          description: >
-            Legacy body field for older clients. Updates User.mobileAppVersion
-            only. New clients should send device version via X-App-Version.
-            Returned on User, not on UserPreferencesResponse.
+            Send only when the user finishes or skips web onboarding.
         personalFocusTaskName:
           type: string
           minLength: 1
@@ -1751,8 +1769,6 @@ components:
       required:
         - language
         - timezone
-        - notificationEnabled
-        - notificationTime
         - personalIntroSeenAt
         - mobileOnboardingSeenAt
         - webOnboardingSeenAt
@@ -1769,20 +1785,6 @@ components:
             IANA timezone identifier currently stored for the user.
             Example: Europe/Berlin or America/New_York.
           example: Europe/Berlin
-        notificationEnabled:
-          type: boolean
-          description: >
-            Whether the global daily Today-board reminder is enabled.
-            Defaults to true for new users.
-          example: true
-        notificationTime:
-          type: string
-          pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'
-          description: >
-            Local time (HH:mm) for the global daily reminder in the user's
-            IANA timezone. Always set; defaults to 20:00. Editable while
-            the reminder is disabled.
-          example: '20:00'
         personalIntroSeenAt:
           type: string
           format: date-time
@@ -1810,9 +1812,9 @@ components:
           allOf:
             - $ref: '#/components/schemas/UserDevice'
           description: >
-            Already registered device identified by X-Device-Id (with optional
-            appVersion update via X-App-Version), or null when omitted or not
-            found. Never created by this endpoint.
+            UserDevice for (userId, deviceId) after this patch, including all
+            transmitted header device information and any per-device
+            notification updates.
 
     OTPRequest:
       type: object
