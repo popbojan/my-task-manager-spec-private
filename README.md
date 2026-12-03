@@ -2,6 +2,15 @@
 
 Shared OpenAPI contract for the Task Manager backend and frontend.
 
+## v1.17.13
+
+- Recurring tasks (`GET`/`POST`/`PATCH`/`DELETE`): same device-header rules as preferences (id/platform required; model required for ANDROID/IOS; other metadata when known)
+- Writes create or update the device atomically with the task change; `GET` returns per-device reminder settings (disabled + `notificationTime` null when unset) and does not mutate devices
+- Reminder settings are task+device scoped and stay as direct `notificationEnabled` / `notificationTime` on task requests/responses; shared task data stays cross-device
+- `PATCH`: omitted reminder fields stay unchanged and apply only to the current device
+- `DELETE`: removes the task and its reminder settings for all devices; `UserDevice` rows remain; calling device may be created; local notification removal is queued via reminder-command outbox (success confirms backend delete, not OS-side clearance)
+- `400` for invalid/incomplete device headers; `409` for platform/model mismatch or daily reset; browser name/version optional (WEB when available; ANDROID/IOS need not send)
+
 ## v1.17.12
 
 - Remove `mobileAppVersion` from `UpdateUserPreferencesRequest` and its `anyOf`; device app version is sent only via `X-App-Version`
