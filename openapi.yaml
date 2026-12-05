@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Task Manager API
-  version: 1.17.14
+  version: 1.17.15
 
 paths:
   /users/me:
@@ -134,7 +134,12 @@ paths:
         timestamps are sent only for that event. Unchanged values may still be
         sent. User and UserPreferencesResponse no longer include user-level
         notificationEnabled, notificationTime, or mobileAppVersion; per-device
-        reminder settings are returned on device.
+        reminder settings are returned on device. Reminder-command outbox
+        production for daily_review follows ReminderCommandOutboxItem (enable/
+        change → upsert; disable → cancel; language/timezone changes that
+        affect active local reminders → upsert for affected devices; unchanged
+        or non-reminder data → no entry). Domain, device, and outbox changes
+        are atomic.
       security:
         - bearerAuth: [ ]
       parameters:
@@ -191,8 +196,10 @@ paths:
       operationId: getReminderCommandOutbox
       description: >
         Returns open reminder-command outbox entries for the authenticated user
-        and the device identified by X-Device-Id and X-Device-Platform. Does not
-        modify entries. Unknown or unassigned device id returns 200 with [].
+        and the device identified by X-Device-Id and X-Device-Platform. At most
+        one open entry exists per (userId, deviceId, notificationId); see
+        ReminderCommandOutboxItem for production rules. Does not modify
+        entries. Unknown or unassigned device id returns 200 with [].
       security:
         - bearerAuth: [ ]
       parameters:
@@ -262,9 +269,12 @@ paths:
       description: >
         Confirms a reminder-command outbox entry for the authenticated user and
         the device from X-Device-Id / X-Device-Platform after successful local
-        execution. Removes the entry only when body.revision matches. On local
-        failure the client must not call this endpoint; the entry stays open.
-        Already removed entries return 204.
+        execution. For upsert, apply current task/device settings locally; for
+        cancel, remove by notificationId. Removes the entry only when
+        body.revision matches the open entry. A stale revision must not remove
+        a newer open entry (409 OUTBOX_REVISION_MISMATCH). On local failure the
+        client must not call this endpoint; the entry stays open. Already
+        removed entries return 204.
       security:
         - bearerAuth: [ ]
       parameters:
@@ -751,7 +761,8 @@ paths:
         updated per metadata rules (omitted optionals do not overwrite). Device
         change and task creation are atomic. Reminder settings in the body
         apply only to this task on the current device; shared task data is
-        cross-device.
+        cross-device. Creating with reminder enabled queues upsert for that
+        device (ReminderCommandOutboxItem).
       operationId: createRecurringTask
       security:
         - bearerAuth: [ ]
@@ -882,6 +893,10 @@ paths:
         device. Shared task data remains cross-device.
         notificationEnabled and notificationTime stay directly on the task
         request and response; clients need not know any separate storage.
+        Outbox production for this device follows ReminderCommandOutboxItem:
+        enabling or changing an active reminder (including time or used
+        notification content) → upsert; disabling → cancel; time-only change
+        while disabled → no upsert.
       operationId: updateRecurringTask
       security:
         - bearerAuth: [ ]
@@ -950,10 +965,12 @@ paths:
         UserDevice rows themselves remain; a missing calling device is created
         per the existing device-header rules (same as PATCH
         /users/me/preferences). Device change and task deletion are atomic; on
-        conflict or error, no changes are applied. Local notification removal
-        for all affected devices is queued via the reminder-command outbox. A
-        successful DELETE response confirms backend deletion, not that
-        Android/iOS has already removed the local notifications.
+        conflict or error, no changes are applied. cancel is queued for every
+        device that had a reminder for this task; open outbox entries for that
+        notificationId are considered and identifiers needed for cancel remain
+        after the task is deleted (ReminderCommandOutboxItem). A successful
+        DELETE response confirms backend deletion, not that Android/iOS has
+        already removed the local notifications.
       operationId: deleteRecurringTask
       security:
         - bearerAuth: [ ]
@@ -1671,9 +1688,30 @@ components:
     ReminderCommandOutboxItem:
       description: >
         Open reminder-command outbox entry for one user and device.
-        Discriminated by reminderType. Payload has no reminder content
-        fields; upsert uses current task/device settings, cancel uses
-        notificationId.
+        Discriminated by reminderType. No notification content fields are
+        stored in the outbox.
+
+        Production — recurring_task: create with reminder enabled, or enable /
+        change an active reminder on the affected device (including time or
+        used notification content) → upsert. Disable → cancel for that device.
+        Time-only change while the reminder is off → no upsert. Delete task →
+        cancel for every device that had a reminder; open entries for that
+        notificationId are updated accordingly; identifiers needed for cancel
+        remain after the task is deleted.
+
+        Production — daily_review (PATCH /users/me/preferences): same
+        enable/change → upsert and disable → cancel rules for the affected
+        device.
+
+        Language or timezone: when the change alters the locally applied
+        reminder, queue upsert for active reminders on affected devices.
+        Unchanged or non-reminder data produces no entry.
+
+        Coalesce: at most one open entry per (userId, deviceId, notificationId).
+        A newer relevant change replaces that entry's command and increments
+        revision. Domain, device, and outbox changes are atomic (all succeed or
+        all roll back). Processing: upsert applies current task/device
+        settings; ack with a stale revision must not remove a newer entry.
       oneOf:
         - $ref: '#/components/schemas/DailyReviewReminderCommandOutboxItem'
         - $ref: '#/components/schemas/RecurringTaskReminderCommandOutboxItem'
@@ -1737,7 +1775,10 @@ components:
         revision:
           type: integer
           minimum: 1
-          description: Version of this outbox entry at the time of the response.
+          description: >
+            Version of this open entry. Incremented when a newer relevant
+            change replaces command for the same
+            (userId, deviceId, notificationId).
           example: 1
 
     RecurringTaskReminderCommandOutboxItem:
@@ -1794,7 +1835,10 @@ components:
         revision:
           type: integer
           minimum: 1
-          description: Version of this outbox entry at the time of the response.
+          description: >
+            Version of this open entry. Incremented when a newer relevant
+            change replaces command for the same
+            (userId, deviceId, notificationId).
           example: 1
 
     AckReminderCommandOutboxRequest:
@@ -1808,7 +1852,8 @@ components:
           minimum: 1
           description: >
             Revision of the entry that was executed locally. Must match the
-            open entry for removal.
+            open entry for removal. A stale revision must not remove a newer
+            open entry.
           example: 1
 
     UserDevice:

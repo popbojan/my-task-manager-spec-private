@@ -2,6 +2,12 @@
 
 Shared OpenAPI contract for the Task Manager backend and frontend.
 
+## v1.17.15
+
+- Reminder command outbox production rules: recurring-task enable/change → `upsert`, disable → `cancel`, time-only while off → no entry; delete → `cancel` for all devices with that reminder
+- `daily_review` via preferences uses the same enable/change/disable rules; language/timezone that affect active local reminders queue `upsert`; non-reminder changes produce no entry
+- Coalesce one open entry per `(userId, deviceId, notificationId)` (newer change replaces `command`, bumps `revision`); domain/device/outbox atomic; ack stale revision must not drop a newer entry; no notification content in outbox
+
 ## v1.17.14
 
 - Reminder command outbox items: required `command` (`upsert` | `cancel`) and `platform` (`DevicePlatform` from associated `UserDevice`)
