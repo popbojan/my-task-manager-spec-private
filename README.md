@@ -2,6 +2,12 @@
 
 Shared OpenAPI contract for the Task Manager backend and frontend.
 
+## v1.17.14
+
+- Reminder command outbox items: required `command` (`upsert` | `cancel`) and `platform` (`DevicePlatform` from associated `UserDevice`)
+- `GET /reminder-command-outbox`: require `X-Device-Id` and `X-Device-Platform`; return only this user's jobs for that device; `409 DEVICE_PLATFORM_MISMATCH` on platform conflict
+- `POST /reminder-command-outbox/{id}/ack`: same device headers; body `{ "revision": 1 }`; remove only on matching revision; stale revision → `409 OUTBOX_REVISION_MISMATCH`; success or already removed → `204`; ack only after successful local execution
+
 ## v1.17.13
 
 - Recurring tasks (`GET`/`POST`/`PATCH`/`DELETE`): same device-header rules as preferences (id/platform required; model required for ANDROID/IOS; other metadata when known)

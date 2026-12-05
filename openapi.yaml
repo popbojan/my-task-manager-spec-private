@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Task Manager API
-  version: 1.17.13
+  version: 1.17.14
 
 paths:
   /users/me:
@@ -191,13 +191,13 @@ paths:
       operationId: getReminderCommandOutbox
       description: >
         Returns open reminder-command outbox entries for the authenticated user
-        and the device identified by X-Device-Id. Without entries, returns [].
-        The request does not modify any entries. An unknown or unassigned
-        X-Device-Id for this user also returns 200 with [].
+        and the device identified by X-Device-Id and X-Device-Platform. Does not
+        modify entries. Unknown or unassigned device id returns 200 with [].
       security:
         - bearerAuth: [ ]
       parameters:
         - $ref: '#/components/parameters/XDeviceIdRequired'
+        - $ref: '#/components/parameters/XDevicePlatformOutbox'
       responses:
         '200':
           description: >
@@ -213,13 +213,25 @@ paths:
                 - id: outbox-123
                   userId: user-123
                   deviceId: device-123
+                  platform: ANDROID
                   reminderType: recurring_task
+                  command: upsert
                   taskId: task-123
                   notificationId: recurring-reminder-task-123
                   revision: 1
+                - id: outbox-456
+                  userId: user-123
+                  deviceId: device-123
+                  platform: ANDROID
+                  reminderType: daily_review
+                  command: cancel
+                  taskId: null
+                  notificationId: daily-review-reminder
+                  revision: 2
         '400':
           description: >
-            Bad Request — missing or blank X-Device-Id.
+            Bad Request — missing or blank X-Device-Id or X-Device-Platform, or
+            invalid platform.
           content:
             application/json:
               schema:
@@ -230,6 +242,87 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Stored device platform differs from X-Device-Platform.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DevicePlatformMismatchError'
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /reminder-command-outbox/{id}/ack:
+    post:
+      summary: Acknowledge a reminder command outbox entry
+      operationId: ackReminderCommandOutbox
+      description: >
+        Confirms a reminder-command outbox entry for the authenticated user and
+        the device from X-Device-Id / X-Device-Platform after successful local
+        execution. Removes the entry only when body.revision matches. On local
+        failure the client must not call this endpoint; the entry stays open.
+        Already removed entries return 204.
+      security:
+        - bearerAuth: [ ]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+          description: Outbox entry id.
+        - $ref: '#/components/parameters/XDeviceIdRequired'
+        - $ref: '#/components/parameters/XDevicePlatformOutbox'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AckReminderCommandOutboxRequest'
+            example:
+              revision: 1
+      responses:
+        '204':
+          description: >
+            Entry acknowledged and removed, or already absent for this user and
+            device.
+        '400':
+          description: >
+            Bad Request — missing/invalid device headers, missing body, or
+            invalid revision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized — missing or invalid bearer authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >
+            Outbox entry not found for this user and device (id exists only for
+            another device, or is not owned by the user).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >
+            DEVICE_PLATFORM_MISMATCH when the stored platform differs, or
+            OUTBOX_REVISION_MISMATCH when body.revision is stale; the newer
+            entry remains.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/DevicePlatformMismatchError'
+                  - $ref: '#/components/schemas/OutboxRevisionMismatchError'
         '500':
           description: Internal Server Error
           content:
@@ -1299,9 +1392,22 @@ components:
         minLength: 1
       description: >
         Client-generated durable device identifier. Required on
-        GET /reminder-command-outbox. Scopes the response to this device;
-        unknown or unassigned values yield an empty list.
+        GET /reminder-command-outbox and POST /reminder-command-outbox/{id}/ack
+        together with X-Device-Platform. Scopes the operation to this device;
+        on GET, unknown or unassigned values yield an empty list.
       example: '6f1d2c3a-8b4e-4f91-9c0a-1e2d3f4a5b6c'
+    XDevicePlatformOutbox:
+      name: X-Device-Platform
+      in: header
+      required: true
+      schema:
+        $ref: '#/components/schemas/DevicePlatform'
+      description: >
+        Client platform. Required on GET /reminder-command-outbox and
+        POST /reminder-command-outbox/{id}/ack. Must match the stored
+        UserDevice platform for (userId, deviceId) when the device exists
+        (409 DEVICE_PLATFORM_MISMATCH otherwise).
+      example: ANDROID
     XDeviceIdPreferences:
       name: X-Device-Id
       in: header
@@ -1551,10 +1657,23 @@ components:
         recurring_task: per-task reminder; taskId is the task id.
       example: recurring_task
 
+    ReminderCommand:
+      type: string
+      enum:
+        - upsert
+        - cancel
+      description: >
+        upsert: client creates or updates the local reminder using current
+        task or device settings. cancel: client removes the local reminder
+        identified by notificationId.
+      example: upsert
+
     ReminderCommandOutboxItem:
       description: >
         Open reminder-command outbox entry for one user and device.
-        reminderType and taskId are validated together via oneOf.
+        Discriminated by reminderType. Payload has no reminder content
+        fields; upsert uses current task/device settings, cancel uses
+        notificationId.
       oneOf:
         - $ref: '#/components/schemas/DailyReviewReminderCommandOutboxItem'
         - $ref: '#/components/schemas/RecurringTaskReminderCommandOutboxItem'
@@ -1571,7 +1690,9 @@ components:
         - id
         - userId
         - deviceId
+        - platform
         - reminderType
+        - command
         - taskId
         - notificationId
         - revision
@@ -1592,9 +1713,15 @@ components:
           minLength: 1
           description: Target device id (same as X-Device-Id).
           example: device-123
+        platform:
+          allOf:
+            - $ref: '#/components/schemas/DevicePlatform'
+          description: Platform of the associated UserDevice.
         reminderType:
           type: string
           enum: [ daily_review ]
+        command:
+          $ref: '#/components/schemas/ReminderCommand'
         taskId:
           nullable: true
           enum: [ null ]
@@ -1603,7 +1730,9 @@ components:
         notificationId:
           type: string
           minLength: 1
-          description: Local notification identifier for this reminder.
+          description: >
+            Local notification identifier. Used by cancel to remove the
+            reminder; upsert applies current device settings to this id.
           example: daily-review-reminder
         revision:
           type: integer
@@ -1618,7 +1747,9 @@ components:
         - id
         - userId
         - deviceId
+        - platform
         - reminderType
+        - command
         - taskId
         - notificationId
         - revision
@@ -1639,9 +1770,15 @@ components:
           minLength: 1
           description: Target device id (same as X-Device-Id).
           example: device-123
+        platform:
+          allOf:
+            - $ref: '#/components/schemas/DevicePlatform'
+          description: Platform of the associated UserDevice.
         reminderType:
           type: string
           enum: [ recurring_task ]
+        command:
+          $ref: '#/components/schemas/ReminderCommand'
         taskId:
           type: string
           minLength: 1
@@ -1650,12 +1787,28 @@ components:
         notificationId:
           type: string
           minLength: 1
-          description: Local notification identifier for this reminder.
+          description: >
+            Local notification identifier. Used by cancel to remove the
+            reminder; upsert applies current task settings to this id.
           example: recurring-reminder-task-123
         revision:
           type: integer
           minimum: 1
           description: Version of this outbox entry at the time of the response.
+          example: 1
+
+    AckReminderCommandOutboxRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - revision
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+          description: >
+            Revision of the entry that was executed locally. Must match the
+            open entry for removal.
           example: 1
 
     UserDevice:
@@ -2103,6 +2256,27 @@ components:
               example: >
                 Device model does not match the stored device.
                 Generate a new installation id and retry once.
+
+    OutboxRevisionMismatchError:
+      allOf:
+        - $ref: '#/components/schemas/ErrorResponse'
+        - type: object
+          required: [ statusCode, error, message, code ]
+          properties:
+            statusCode:
+              type: integer
+              enum: [ 409 ]
+            code:
+              type: string
+              enum: [ OUTBOX_REVISION_MISMATCH ]
+            error:
+              type: string
+              example: Conflict
+            message:
+              type: string
+              example: >
+                Outbox revision is stale. Keep the newer open entry and retry
+                against that revision after local execution.
 
     ErrorResponse:
       type: object
