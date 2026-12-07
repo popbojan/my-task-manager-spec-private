@@ -2,6 +2,12 @@
 
 Shared OpenAPI contract for the Task Manager backend and frontend.
 
+## v1.17.17
+
+- WEB does not support reminders (daily review or recurring-task): `notificationEnabled: true` or non-empty `notificationTime` on preferences / recurring POST|PATCH → `400 WEB_REMINDERS_NOT_SUPPORTED`; entire request rejected atomically
+- Omitted reminder fields, `false`, and `null` remain allowed; WEB responses return disabled reminders and `notificationTime: null`
+- Normal WEB actions stay allowed and may still enqueue outbox jobs for ANDROID/IOS targets
+
 ## v1.17.16
 
 - Reminder command outbox: never create jobs for WEB target devices (`daily_review` or `recurring_task`); `GET` for a valid WEB device returns `200` with `[]`

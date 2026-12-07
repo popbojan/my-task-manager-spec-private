@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Task Manager API
-  version: 1.17.16
+  version: 1.17.17
 
 paths:
   /users/me:
@@ -141,7 +141,12 @@ paths:
         devices; WEB targets never receive outbox entries; unchanged or
         non-reminder data → no entry). The requesting platform may be WEB;
         only the target device platform matters. Domain, device, and outbox
-        changes are atomic.
+        changes are atomic. WEB does not support reminders: notificationEnabled
+        true or a non-empty notificationTime yields 400
+        WEB_REMINDERS_NOT_SUPPORTED and rejects the entire request with no
+        partial changes. Omitted reminder fields, false, and null remain
+        allowed. WEB responses return notificationsEnabled false and
+        notificationTime null on device.
       security:
         - bearerAuth: [ ]
       parameters:
@@ -172,11 +177,15 @@ paths:
             Bad Request (e.g. missing body, null body, empty object {}, no
             supported preference field, missing X-Device-Id or
             X-Device-Platform, ANDROID/IOS without X-Device-Model, invalid
-            language, timezone, notificationTime, or device header value).
+            language, timezone, notificationTime, or device header value), or
+            WEB_REMINDERS_NOT_SUPPORTED when WEB sends notificationEnabled true
+            or a non-empty notificationTime.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/WebRemindersNotSupportedError'
         '401':
           description: Unauthorized
           content:
@@ -705,11 +714,12 @@ paths:
         as preferences: X-Device-Model required for ANDROID/IOS, optional for
         WEB). Each task's notificationEnabled and notificationTime reflect the
         reminder for this task on the current device only; when no reminder is
-        configured for that device, notificationEnabled is false and
-        notificationTime is null. Shared task fields are cross-device. This
-        endpoint does not create or update devices. If a daily reset is due but
-        has not yet run, the backend always performs a manual reset before
-        returning the current day's state.
+        configured for that device, or when the device platform is WEB,
+        notificationEnabled is false and notificationTime is null. Shared task
+        fields are cross-device. This endpoint does not create or update
+        devices. If a daily reset is due but has not yet run, the backend
+        always performs a manual reset before returning the current day's
+        state.
       operationId: getRecurringTasks
       security:
         - bearerAuth: [ ]
@@ -768,7 +778,12 @@ paths:
         apply only to this task on the current device; shared task data is
         cross-device. Creating with reminder enabled queues upsert for that
         device when its platform is ANDROID or IOS (ReminderCommandOutboxItem);
-        WEB targets never receive outbox entries.
+        WEB targets never receive outbox entries. WEB does not support
+        reminders: notificationEnabled true or a non-empty notificationTime
+        yields 400 WEB_REMINDERS_NOT_SUPPORTED and rejects the entire request
+        with no partial changes. Omitted reminder fields, false, and null
+        remain allowed. WEB responses return notificationEnabled false and
+        notificationTime null.
       operationId: createRecurringTask
       security:
         - bearerAuth: [ ]
@@ -799,11 +814,14 @@ paths:
           description: >
             Bad Request (e.g. invalid body, missing X-Device-Id or
             X-Device-Platform, ANDROID/IOS without X-Device-Model, or invalid
-            device header value).
+            device header value), or WEB_REMINDERS_NOT_SUPPORTED when WEB sends
+            notificationEnabled true or a non-empty notificationTime.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/WebRemindersNotSupportedError'
         '401':
           description: Unauthorized
           content:
@@ -827,10 +845,11 @@ paths:
         (e.g. when opening the edit sheet). Requires the same device context
         headers as GET /recurring-tasks. notificationEnabled and
         notificationTime are for this task on the current device only; when no
-        reminder is configured for that device, notificationEnabled is false
-        and notificationTime is null. Does not create or update devices. If a
-        daily reset is due but has not yet run, the backend always performs a
-        manual reset before returning the current day's state for this task.
+        reminder is configured for that device, or when the device platform is
+        WEB, notificationEnabled is false and notificationTime is null. Does
+        not create or update devices. If a daily reset is due but has not yet
+        run, the backend always performs a manual reset before returning the
+        current day's state for this task.
       operationId: getRecurringTask
       security:
         - bearerAuth: [ ]
@@ -904,7 +923,11 @@ paths:
         time or used notification content) → upsert; disabling → cancel;
         time-only change while disabled → no upsert. WEB targets never receive
         outbox entries; a WEB request may still enqueue jobs for other
-        ANDROID/IOS devices when applicable.
+        ANDROID/IOS devices when applicable. WEB does not support reminders:
+        notificationEnabled true or a non-empty notificationTime yields 400
+        WEB_REMINDERS_NOT_SUPPORTED and rejects the entire request with no
+        partial changes. Omitted reminder fields, false, and null remain
+        allowed.
       operationId: updateRecurringTask
       security:
         - bearerAuth: [ ]
@@ -940,11 +963,14 @@ paths:
           description: >
             Bad Request (e.g. invalid body, missing X-Device-Id or
             X-Device-Platform, ANDROID/IOS without X-Device-Model, or invalid
-            device header value).
+            device header value), or WEB_REMINDERS_NOT_SUPPORTED when WEB sends
+            notificationEnabled true or a non-empty notificationTime.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/WebRemindersNotSupportedError'
         '401':
           description: Unauthorized
           content:
@@ -1672,8 +1698,9 @@ components:
         - IOS
       description: >
         Client platform for a registered UserDevice. WEB remains valid for
-        device registration and management. Reminder-command outbox entries
-        are never created for WEB target devices.
+        device registration and management but does not support reminders
+        (daily_review or recurring_task). Reminder-command outbox entries are
+        never created for WEB target devices.
       example: ANDROID
 
     ReminderType:
@@ -1967,15 +1994,17 @@ components:
           nullable: true
           description: >
             Per-device daily Today-board reminder toggle. Not an OS permission.
-            Null when unset. Written via preferences body notificationEnabled.
+            Null when unset on ANDROID/IOS. Always false for WEB (reminders not
+            supported). Written via preferences body notificationEnabled.
           example: true
         notificationTime:
           type: string
           nullable: true
           pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'
           description: >
-            Per-device local reminder time (HH:mm). Null when unset. Written via
-            preferences body notificationTime.
+            Per-device local reminder time (HH:mm). Null when unset. Always null
+            for WEB (reminders not supported). Written via preferences body
+            notificationTime.
           example: '20:00'
 
     User:
@@ -2098,14 +2127,18 @@ components:
           description: >
             Per-device daily Today-board reminder toggle. Stored as
             UserDevice.notificationsEnabled for the request's device id. May be
-            toggled independently of notificationTime.
+            toggled independently of notificationTime. On WEB, true is rejected
+            with 400 WEB_REMINDERS_NOT_SUPPORTED; omit or false is allowed.
         notificationTime:
           type: string
+          nullable: true
           pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'
           description: >
             Per-device reminder time (HH:mm, user timezone). Stored as
             UserDevice.notificationTime for the request's device id. May be
-            changed while notificationEnabled is false.
+            changed while notificationEnabled is false. On WEB, a non-empty
+            value is rejected with 400 WEB_REMINDERS_NOT_SUPPORTED; omit or
+            null is allowed.
           example: '14:45'
         personalIntroSeenAt:
           type: string
@@ -2346,6 +2379,31 @@ components:
                 Outbox revision is stale. Keep the newer open entry and retry
                 against that revision after local execution.
 
+    WebRemindersNotSupportedError:
+      allOf:
+        - $ref: '#/components/schemas/ErrorResponse'
+        - type: object
+          description: >
+            Returned when WEB sends notificationEnabled true or a non-empty
+            notificationTime. The entire request is rejected; no partial
+            changes are stored.
+          required: [ statusCode, error, message, code ]
+          properties:
+            statusCode:
+              type: integer
+              enum: [ 400 ]
+            code:
+              type: string
+              enum: [ WEB_REMINDERS_NOT_SUPPORTED ]
+            error:
+              type: string
+              example: Bad Request
+            message:
+              type: string
+              example: >
+                Reminders are not supported on WEB. Omit reminder fields or
+                send notificationEnabled false and notificationTime null.
+
     ErrorResponse:
       type: object
       properties:
@@ -2466,7 +2524,9 @@ components:
         description, status, streak, reset timestamps) are cross-device.
         notificationEnabled and notificationTime remain direct fields on this
         response and are scoped to the requesting device from the device
-        headers. Clients need not know any separate reminder storage.
+        headers. For WEB, reminders are not supported: responses always use
+        notificationEnabled false and notificationTime null. Clients need not
+        know any separate reminder storage.
       required:
         - id
         - title
@@ -2520,7 +2580,8 @@ components:
           type: boolean
           description: >
             Whether a daily reminder is enabled for this task on the current
-            device. False when no reminder is configured for that device.
+            device. False when no reminder is configured for that device, and
+            always false for WEB.
           example: true
         notificationTime:
           type: string
@@ -2529,9 +2590,10 @@ components:
           description: >
             Local time of day (24-hour HH:mm) in the user's IANA timezone when
             the reminder should fire on the current device. Null when no
-            reminder is configured for that device. Required non-null when
-            notificationEnabled is true. May remain set when reminders are
-            disabled so the previously selected time can be preserved.
+            reminder is configured for that device, and always null for WEB.
+            Required non-null when notificationEnabled is true on ANDROID/IOS.
+            May remain set when reminders are disabled so the previously
+            selected time can be preserved.
           example: '09:30'
         createdAt:
           type: string
@@ -2557,15 +2619,18 @@ components:
           description: >
             Enable a daily reminder for this task on the current device only.
             Defaults to false when omitted. Shared task fields remain
-            cross-device.
+            cross-device. On WEB, true is rejected with 400
+            WEB_REMINDERS_NOT_SUPPORTED; omit or false is allowed.
         notificationTime:
           type: string
           nullable: true
           pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'
           description: >
             Reminder time (HH:mm, user timezone) for this task on the current
-            device. Must be non-null when notificationEnabled is true. May be
-            null or already set when notificationEnabled is false.
+            device. Must be non-null when notificationEnabled is true on
+            ANDROID/IOS. May be null or already set when notificationEnabled is
+            false. On WEB, a non-empty value is rejected with 400
+            WEB_REMINDERS_NOT_SUPPORTED; omit or null is allowed.
 
     UpdateRecurringTaskRequest:
       type: object
@@ -2575,6 +2640,8 @@ components:
         fields apply only to this task on the current device. Shared fields
         remain cross-device. notificationEnabled and notificationTime stay
         directly on the request; clients need not know any separate storage.
+        On WEB, notificationEnabled true or a non-empty notificationTime yields
+        400 WEB_REMINDERS_NOT_SUPPORTED for the entire request.
       properties:
         title:
           type: string
@@ -2589,7 +2656,8 @@ components:
           description: >
             Enable or disable the daily reminder for this task on the current
             device only. Omit to leave unchanged. Does not change reminder
-            settings on other devices.
+            settings on other devices. On WEB, true is rejected with 400
+            WEB_REMINDERS_NOT_SUPPORTED; omit or false is allowed.
         notificationTime:
           type: string
           nullable: true
@@ -2597,8 +2665,10 @@ components:
           description: >
             Reminder time (HH:mm, user timezone) for this task on the current
             device. Omit to leave unchanged. Must be non-null when
-            notificationEnabled is true after the update. May remain set when
-            reminders are disabled so the previously selected time is preserved.
+            notificationEnabled is true after the update on ANDROID/IOS. May
+            remain set when reminders are disabled so the previously selected
+            time is preserved. On WEB, a non-empty value is rejected with 400
+            WEB_REMINDERS_NOT_SUPPORTED; omit or null is allowed.
 
     MasteryLevel:
       type: object
