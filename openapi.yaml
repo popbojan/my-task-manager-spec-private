@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Task Manager API
-  version: 1.17.15
+  version: 1.17.16
 
 paths:
   /users/me:
@@ -137,9 +137,11 @@ paths:
         reminder settings are returned on device. Reminder-command outbox
         production for daily_review follows ReminderCommandOutboxItem (enable/
         change → upsert; disable → cancel; language/timezone changes that
-        affect active local reminders → upsert for affected devices; unchanged
-        or non-reminder data → no entry). Domain, device, and outbox changes
-        are atomic.
+        affect active local reminders → upsert for affected ANDROID/IOS
+        devices; WEB targets never receive outbox entries; unchanged or
+        non-reminder data → no entry). The requesting platform may be WEB;
+        only the target device platform matters. Domain, device, and outbox
+        changes are atomic.
       security:
         - bearerAuth: [ ]
       parameters:
@@ -199,7 +201,9 @@ paths:
         and the device identified by X-Device-Id and X-Device-Platform. At most
         one open entry exists per (userId, deviceId, notificationId); see
         ReminderCommandOutboxItem for production rules. Does not modify
-        entries. Unknown or unassigned device id returns 200 with [].
+        entries. Unknown or unassigned device id returns 200 with []. A valid
+        WEB device also returns 200 with [] (no outbox jobs are created for
+        WEB targets). Auth and platform checks are unchanged.
       security:
         - bearerAuth: [ ]
       parameters:
@@ -209,7 +213,8 @@ paths:
         '200':
           description: >
             Open outbox entries for this user and device. Empty array when none
-            exist, or when X-Device-Id is unknown or not assigned to this user.
+            exist, when X-Device-Id is unknown or not assigned to this user, or
+            when the device platform is WEB.
           content:
             application/json:
               schema:
@@ -762,7 +767,8 @@ paths:
         change and task creation are atomic. Reminder settings in the body
         apply only to this task on the current device; shared task data is
         cross-device. Creating with reminder enabled queues upsert for that
-        device (ReminderCommandOutboxItem).
+        device when its platform is ANDROID or IOS (ReminderCommandOutboxItem);
+        WEB targets never receive outbox entries.
       operationId: createRecurringTask
       security:
         - bearerAuth: [ ]
@@ -893,10 +899,12 @@ paths:
         device. Shared task data remains cross-device.
         notificationEnabled and notificationTime stay directly on the task
         request and response; clients need not know any separate storage.
-        Outbox production for this device follows ReminderCommandOutboxItem:
-        enabling or changing an active reminder (including time or used
-        notification content) → upsert; disabling → cancel; time-only change
-        while disabled → no upsert.
+        Outbox production follows ReminderCommandOutboxItem for ANDROID/IOS
+        target devices: enabling or changing an active reminder (including
+        time or used notification content) → upsert; disabling → cancel;
+        time-only change while disabled → no upsert. WEB targets never receive
+        outbox entries; a WEB request may still enqueue jobs for other
+        ANDROID/IOS devices when applicable.
       operationId: updateRecurringTask
       security:
         - bearerAuth: [ ]
@@ -966,11 +974,12 @@ paths:
         per the existing device-header rules (same as PATCH
         /users/me/preferences). Device change and task deletion are atomic; on
         conflict or error, no changes are applied. cancel is queued for every
-        device that had a reminder for this task; open outbox entries for that
-        notificationId are considered and identifiers needed for cancel remain
-        after the task is deleted (ReminderCommandOutboxItem). A successful
-        DELETE response confirms backend deletion, not that Android/iOS has
-        already removed the local notifications.
+        ANDROID/IOS device that had a reminder for this task (not WEB); open
+        outbox entries for that notificationId are considered and identifiers
+        needed for cancel remain after the task is deleted
+        (ReminderCommandOutboxItem). A successful DELETE response confirms
+        backend deletion, not that Android/iOS has already removed the local
+        notifications.
       operationId: deleteRecurringTask
       security:
         - bearerAuth: [ ]
@@ -1423,7 +1432,8 @@ components:
         Client platform. Required on GET /reminder-command-outbox and
         POST /reminder-command-outbox/{id}/ack. Must match the stored
         UserDevice platform for (userId, deviceId) when the device exists
-        (409 DEVICE_PLATFORM_MISMATCH otherwise).
+        (409 DEVICE_PLATFORM_MISMATCH otherwise). WEB is allowed; GET then
+        returns [] because outbox jobs are never created for WEB targets.
       example: ANDROID
     XDeviceIdPreferences:
       name: X-Device-Id
@@ -1660,7 +1670,10 @@ components:
         - WEB
         - ANDROID
         - IOS
-      description: Client platform for a registered UserDevice.
+      description: >
+        Client platform for a registered UserDevice. WEB remains valid for
+        device registration and management. Reminder-command outbox entries
+        are never created for WEB target devices.
       example: ANDROID
 
     ReminderType:
@@ -1687,25 +1700,29 @@ components:
 
     ReminderCommandOutboxItem:
       description: >
-        Open reminder-command outbox entry for one user and device.
+        Open reminder-command outbox entry for one user and ANDROID/IOS device.
         Discriminated by reminderType. No notification content fields are
-        stored in the outbox.
+        stored in the outbox. WEB target devices never receive entries
+        (daily_review or recurring_task). The target UserDevice platform
+        decides; a WEB requesting client may still enqueue jobs for other
+        ANDROID/IOS devices of the same user.
 
-        Production — recurring_task: create with reminder enabled, or enable /
-        change an active reminder on the affected device (including time or
-        used notification content) → upsert. Disable → cancel for that device.
-        Time-only change while the reminder is off → no upsert. Delete task →
-        cancel for every device that had a reminder; open entries for that
+        Production — recurring_task (ANDROID/IOS targets only): create with
+        reminder enabled, or enable / change an active reminder on the
+        affected device (including time or used notification content) →
+        upsert. Disable → cancel for that device. Time-only change while the
+        reminder is off → no upsert. Delete task → cancel for every
+        ANDROID/IOS device that had a reminder; open entries for that
         notificationId are updated accordingly; identifiers needed for cancel
         remain after the task is deleted.
 
-        Production — daily_review (PATCH /users/me/preferences): same
-        enable/change → upsert and disable → cancel rules for the affected
-        device.
+        Production — daily_review (PATCH /users/me/preferences, ANDROID/IOS
+        targets only): same enable/change → upsert and disable → cancel rules
+        for the affected device.
 
         Language or timezone: when the change alters the locally applied
-        reminder, queue upsert for active reminders on affected devices.
-        Unchanged or non-reminder data produces no entry.
+        reminder, queue upsert for active reminders on affected ANDROID/IOS
+        devices. Unchanged or non-reminder data produces no entry.
 
         Coalesce: at most one open entry per (userId, deviceId, notificationId).
         A newer relevant change replaces that entry's command and increments
@@ -1754,7 +1771,10 @@ components:
         platform:
           allOf:
             - $ref: '#/components/schemas/DevicePlatform'
-          description: Platform of the associated UserDevice.
+          description: >
+            Platform of the associated UserDevice (ANDROID or IOS). WEB
+            targets never appear in the outbox.
+          example: ANDROID
         reminderType:
           type: string
           enum: [ daily_review ]
@@ -1814,7 +1834,10 @@ components:
         platform:
           allOf:
             - $ref: '#/components/schemas/DevicePlatform'
-          description: Platform of the associated UserDevice.
+          description: >
+            Platform of the associated UserDevice (ANDROID or IOS). WEB
+            targets never appear in the outbox.
+          example: ANDROID
         reminderType:
           type: string
           enum: [ recurring_task ]

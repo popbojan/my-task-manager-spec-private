@@ -2,6 +2,12 @@
 
 Shared OpenAPI contract for the Task Manager backend and frontend.
 
+## v1.17.16
+
+- Reminder command outbox: never create jobs for WEB target devices (`daily_review` or `recurring_task`); `GET` for a valid WEB device returns `200` with `[]`
+- Web-app actions may still enqueue jobs for affected ANDROID/IOS targets; the target platform matters, not the requesting platform
+- Keep `WEB` in `DevicePlatform` and device management
+
 ## v1.17.15
 
 - Reminder command outbox production rules: recurring-task enable/change → `upsert`, disable → `cancel`, time-only while off → no entry; delete → `cancel` for all devices with that reminder
