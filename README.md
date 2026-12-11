@@ -2,14 +2,19 @@
 
 Shared OpenAPI contract for the Task Manager backend and frontend.
 
+## v1.17.20
+
+- **Breaking:** `UserDevice.androidIdHash` renamed to `androidId` (no type suffix in the name)
+- Recognition key and conflict docs use `(userId, platform, androidId)`
+
 ## v1.17.19
 
 - Optional `X-Device-Android-Id`: SHA-256 of lowercase UTF-8 Android ID as 64-char lowercase hex; Android only when available; WEB/iOS omit; never send raw Android ID
-- Re-recognition key `(userId, platform, androidIdHash)`; mismatching `deviceId` → `409 DEVICE_ALREADY_REGISTERED` with existing `deviceId` on every endpoint that accepts the header (request-otp, login-with-otp, preferences, and all recurring-task GET/POST/PATCH/DELETE); no partial changes
+- Re-recognition key `(userId, platform, androidId)`; mismatching `deviceId` → `409 DEVICE_ALREADY_REGISTERED` with existing `deviceId` on every endpoint that accepts the header (request-otp, login-with-otp, preferences, and all recurring-task GET/POST/PATCH/DELETE); no partial changes
 - Client retry: platform/model mismatch → generate and persist a new installation UUID, retry once; only `DEVICE_ALREADY_REGISTERED` → adopt the backend-returned `deviceId`, persist it, retry once
 - Request OTP on that conflict: no new `UserDevice`, no persisted changes, no OTP sent; existing `deviceId` is returned in the error by design before OTP verification
-- Without header, device management stays `deviceId`-based; devices without hash may gain one; hash is not authentication
-- `UserDevice.androidIdHash` nullable; OTP/preferences/recurring operation descriptions document the same device conflicts and distinct retry rules
+- Without header, device management stays `deviceId`-based; devices without `androidId` may gain one; value is not authentication
+- `UserDevice.androidId` nullable; OTP/preferences/recurring operation descriptions document the same device conflicts and distinct retry rules
 
 ## v1.17.18
 

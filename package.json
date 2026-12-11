@@ -1,6 +1,6 @@
 {
   "name": "@popbojan/task-manager-contract",
-  "version": "1.17.19",
+  "version": "1.17.20",
   "main": "openapi.yaml",
   "files": ["openapi.yaml"]
 }

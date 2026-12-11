@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Task Manager API
-  version: 1.17.19
+  version: 1.17.20
 
 paths:
   /users/me:
@@ -133,8 +133,9 @@ paths:
         installation UUID, then retries once; only for
         DEVICE_ALREADY_REGISTERED does the client adopt the backend-returned
         deviceId, persist it, and retry once. Optional X-Device-Android-Id
-        (SHA-256 hash) enables Android re-recognition; see that parameter. Clients call this endpoint when language, timezone,
-        device metadata, or versions changed; when completing or skipping
+        (SHA-256 hash) enables Android re-recognition; see that parameter. Clients call this
+        endpoint when language, timezone, device metadata, or versions
+        changed; when completing or skipping
         onboarding or the personal intro; or on explicit profile/notification
         changes — not on every start or foreground return. Onboarding and
         personal-intro timestamps are sent only for that event. Unchanged
@@ -384,7 +385,7 @@ paths:
         reset. Conflicts: 409 DEVICE_PLATFORM_MISMATCH if (userId, deviceId)
         exists with a different platform; 409 DEVICE_MODEL_MISMATCH if both
         stored and submitted model are present and differ; 409
-        DEVICE_ALREADY_REGISTERED when (userId, platform, androidIdHash)
+        DEVICE_ALREADY_REGISTERED when (userId, platform, androidId)
         already maps to another deviceId (response includes that deviceId). On
         any of these conflicts, no user or device changes are applied and no
         OTP is sent. For DEVICE_PLATFORM_MISMATCH or DEVICE_MODEL_MISMATCH,
@@ -1710,23 +1711,24 @@ components:
         type: string
         pattern: '^[0-9a-f]{64}$'
       description: >
-        Optional Android re-recognition hash. Android clients send it only when
-        available; WEB and iOS omit it. Value is the SHA-256 digest of the
+        Optional Android ID for re-recognition. Android clients send it only
+        when available; WEB and iOS omit it. Value is the SHA-256 digest of the
         Android ID after lowercasing and UTF-8 encoding, as a 64-character
         lowercase hex string. Never send the raw Android ID. Without this
         header, device management continues via deviceId only. Recognition key
-        is (userId, platform, androidIdHash); manufacturer and model are not
-        part of that key. When that combination already exists with a different
+        is (userId, platform, androidId); manufacturer and model are not part
+        of that key. When that combination already exists with a different
         deviceId, every endpoint that accepts this header returns 409
         DEVICE_ALREADY_REGISTERED with the existing deviceId, applies no
         partial changes, and does not send an OTP when applicable. Unlike
         platform/model mismatch (where the client generates a new installation
         UUID), only this conflict requires the client to adopt the
         backend-returned deviceId, persist it as X-Device-Id, and retry the
-        same request once. Existing devices without a hash may receive it when
-        the device association matches. The hash is a re-recognition signal,
-        not an authentication proof. Existing device ids are returned in this
-        conflict by design, including before OTP verification on request-otp.
+        same request once. Existing devices without an androidId hash may receive
+        it when the device association matches. The value is a re-recognition
+        signal, not an authentication proof. Existing device ids are returned
+        in this conflict by design, including before OTP verification on
+        request-otp.
       example: 'a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a'
 
   responses:
@@ -1736,7 +1738,7 @@ components:
         DEVICE_PLATFORM_MISMATCH when the stored platform for (userId, deviceId)
         differs. DEVICE_MODEL_MISMATCH when both stored and submitted model are
         present and differ; missing model on either side does not conflict.
-        DEVICE_ALREADY_REGISTERED when (userId, platform, androidIdHash)
+        DEVICE_ALREADY_REGISTERED when (userId, platform, androidId)
         matches an existing device with a different deviceId; response includes
         that deviceId (including on request-otp, before OTP verification). No
         user or device changes are applied; on request-otp no OTP is sent; on
@@ -2040,7 +2042,7 @@ components:
         - osVersion
         - browserName
         - browserVersion
-        - androidIdHash
+        - androidId
         - dailyReviewNotificationEnabled
         - dailyReviewNotificationTime
       properties:
@@ -2052,16 +2054,17 @@ components:
           example: '6f1d2c3a-8b4e-4f91-9c0a-1e2d3f4a5b6c'
         platform:
           $ref: '#/components/schemas/DevicePlatform'
-        androidIdHash:
+        androidId:
           type: string
           nullable: true
           pattern: '^[0-9a-f]{64}$'
           description: >
-            SHA-256 hash of the Android ID (lowercase UTF-8 input) from
-            X-Device-Android-Id. Null when never reported. Used with userId and
-            platform for re-recognition only; not an authentication proof.
-            Omitting the header does not clear a stored value; a matching
-            device without a hash may receive one later.
+            Android ID from X-Device-Android-Id (SHA-256 of the lowercase UTF-8
+            Android ID as 64-character lowercase hex). Null when never
+            reported. Used with userId and platform for re-recognition only;
+            not an authentication proof. Omitting the header does not clear a
+            stored value; a matching device without an androidId may receive
+            one later.
           example: 'a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a'
         appVersion:
           type: string
@@ -2497,7 +2500,7 @@ components:
         - $ref: '#/components/schemas/ErrorResponse'
         - type: object
           description: >
-            (userId, platform, androidIdHash) already maps to another deviceId.
+            (userId, platform, androidId) already maps to another deviceId.
             Returned by every endpoint that accepts X-Device-Android-Id,
             including POST /auth/request-otp (no OTP sent) and
             POST /auth/login-with-otp (OTP not consumed). No partial changes.
@@ -2526,7 +2529,7 @@ components:
               minLength: 1
               description: >
                 Previously registered durable device id for this
-                (userId, platform, androidIdHash). Client must persist and use
+                (userId, platform, androidId). Client must persist and use
                 it as X-Device-Id on retry.
               example: '6f1d2c3a-8b4e-4f91-9c0a-1e2d3f4a5b6c'
 
