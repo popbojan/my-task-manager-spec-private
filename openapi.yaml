@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Task Manager API
-  version: 1.17.18
+  version: 1.17.19
 
 paths:
   /users/me:
@@ -126,9 +126,14 @@ paths:
         onboarding fields remain on the user and do not require UserDevice
         creation by themselves. Device create/update and all preference changes
         run in the same transaction: on any error, no changes are applied.
-        Device app version is sent only via X-App-Version. Platform and model
-        conflicts yield 409 DEVICE_PLATFORM_MISMATCH or DEVICE_MODEL_MISMATCH
-        with no changes. Clients call this endpoint when language, timezone,
+        Device app version is sent only via X-App-Version. Device conflicts
+        yield 409 DEVICE_PLATFORM_MISMATCH,
+        DEVICE_MODEL_MISMATCH, or DEVICE_ALREADY_REGISTERED with no changes.
+        For platform or model mismatch the client generates and persists a new
+        installation UUID, then retries once; only for
+        DEVICE_ALREADY_REGISTERED does the client adopt the backend-returned
+        deviceId, persist it, and retry once. Optional X-Device-Android-Id
+        (SHA-256 hash) enables Android re-recognition; see that parameter. Clients call this endpoint when language, timezone,
         device metadata, or versions changed; when completing or skipping
         onboarding or the personal intro; or on explicit profile/notification
         changes — not on every start or foreground return. Onboarding and
@@ -161,6 +166,7 @@ paths:
         - $ref: '#/components/parameters/XDeviceOsVersion'
         - $ref: '#/components/parameters/XDeviceBrowserName'
         - $ref: '#/components/parameters/XDeviceBrowserVersion'
+        - $ref: '#/components/parameters/XDeviceAndroidId'
       requestBody:
         required: true
         content:
@@ -179,8 +185,9 @@ paths:
             Bad Request (e.g. missing body, null body, empty object {}, no
             supported preference field, missing X-Device-Id or
             X-Device-Platform, ANDROID/IOS without X-Device-Model, invalid
-            language, timezone, dailyReviewNotificationTime, or device header
-            value), or WEB_REMINDERS_NOT_SUPPORTED when WEB sends
+            language, timezone, dailyReviewNotificationTime, device header
+            value, or invalid X-Device-Android-Id), or
+            WEB_REMINDERS_NOT_SUPPORTED when WEB sends
             dailyReviewNotificationEnabled true or a non-empty
             dailyReviewNotificationTime.
           content:
@@ -369,15 +376,22 @@ paths:
         WEB, manufacturer, model, OS name, OS version, browser name, and
         browser version may all be sent together and remain optional.
         X-App-Version, X-Device-Manufacturer, X-Device-Model (WEB),
-        X-Device-OS-Name, X-Device-OS-Version, X-Device-Browser-Name, and
-        X-Device-Browser-Version are optional. Omitted headers leave stored
-        fields unchanged; missing optional fields on create are null. A
-        previously unknown model may be set. New user and device records are
-        created unverified; already verified records are not reset. Conflicts:
-        409 DEVICE_PLATFORM_MISMATCH if (userId, deviceId) exists with a
-        different platform; 409 DEVICE_MODEL_MISMATCH if both stored and
-        submitted model are present and differ. On conflict, no user or device
-        changes are applied.
+        X-Device-OS-Name, X-Device-OS-Version, X-Device-Browser-Name,
+        X-Device-Browser-Version, and X-Device-Android-Id are optional.
+        Omitted headers leave stored fields unchanged; missing optional fields
+        on create are null. A previously unknown model may be set. New user and
+        device records are created unverified; already verified records are not
+        reset. Conflicts: 409 DEVICE_PLATFORM_MISMATCH if (userId, deviceId)
+        exists with a different platform; 409 DEVICE_MODEL_MISMATCH if both
+        stored and submitted model are present and differ; 409
+        DEVICE_ALREADY_REGISTERED when (userId, platform, androidIdHash)
+        already maps to another deviceId (response includes that deviceId). On
+        any of these conflicts, no user or device changes are applied and no
+        OTP is sent. For DEVICE_PLATFORM_MISMATCH or DEVICE_MODEL_MISMATCH,
+        the client generates and persists a new installation UUID, then
+        retries once. Only for DEVICE_ALREADY_REGISTERED does the client adopt
+        the backend-returned deviceId, persist it as X-Device-Id, and retry
+        this request once.
       parameters:
         - $ref: '#/components/parameters/XDeviceId'
         - $ref: '#/components/parameters/XDevicePlatform'
@@ -388,6 +402,7 @@ paths:
         - $ref: '#/components/parameters/XDeviceOsVersion'
         - $ref: '#/components/parameters/XDeviceBrowserName'
         - $ref: '#/components/parameters/XDeviceBrowserVersion'
+        - $ref: '#/components/parameters/XDeviceAndroidId'
       requestBody:
         required: true
         content:
@@ -408,7 +423,8 @@ paths:
         '400':
           description: >
             Bad Request (e.g. invalid email format; incomplete device headers;
-            ANDROID/IOS without X-Device-Model; or invalid platform / version).
+            ANDROID/IOS without X-Device-Model; invalid platform / version; or
+            invalid X-Device-Android-Id format).
           content:
             application/json:
               schema:
@@ -433,10 +449,16 @@ paths:
         (userId, deviceId) are marked verified; a missing device is created;
         other devices are unchanged; lastLoginAt is set. Omitted headers leave
         stored fields unchanged; a previously unknown model may be set.
-        Conflicts: 409 DEVICE_PLATFORM_MISMATCH or DEVICE_MODEL_MISMATCH (same
-        rules as request-otp); no user or device changes; a valid OTP is not
-        consumed. Invalid OTP performs no registration, update, or
-        verification. Clients without device headers remain supported.
+        Conflicts: 409 DEVICE_PLATFORM_MISMATCH, DEVICE_MODEL_MISMATCH, or
+        DEVICE_ALREADY_REGISTERED (same rules as request-otp; the latter
+        includes the existing deviceId). No user or device changes; a valid
+        OTP is not consumed. For DEVICE_PLATFORM_MISMATCH or
+        DEVICE_MODEL_MISMATCH, the client generates and persists a new
+        installation UUID, then retries once. Only for
+        DEVICE_ALREADY_REGISTERED does the client adopt the backend-returned
+        deviceId, persist it as X-Device-Id, and retry this login once.
+        Invalid OTP performs no registration, update, or verification.
+        Clients without device headers remain supported.
       parameters:
         - $ref: '#/components/parameters/XDeviceId'
         - $ref: '#/components/parameters/XDevicePlatform'
@@ -447,6 +469,7 @@ paths:
         - $ref: '#/components/parameters/XDeviceOsVersion'
         - $ref: '#/components/parameters/XDeviceBrowserName'
         - $ref: '#/components/parameters/XDeviceBrowserVersion'
+        - $ref: '#/components/parameters/XDeviceAndroidId'
       requestBody:
         required: true
         content:
@@ -468,7 +491,8 @@ paths:
         '400':
           description: >
             Bad Request (e.g. incomplete device headers; ANDROID/IOS without
-            X-Device-Model; or invalid platform / version).
+            X-Device-Model; invalid platform / version; or invalid
+            X-Device-Android-Id format).
           content:
             application/json:
               schema:
@@ -715,14 +739,23 @@ paths:
         Returns all recurring tasks owned by the authenticated user. Requires
         device context via X-Device-Id and X-Device-Platform (same validation
         as preferences: X-Device-Model required for ANDROID/IOS, optional for
-        WEB). Each task's notificationEnabled and notificationTime reflect the
-        reminder for this task on the current device only; when no reminder is
-        configured for that device, or when the device platform is WEB,
-        notificationEnabled is false and notificationTime is null. Shared task
-        fields are cross-device. This endpoint does not create or update
-        devices. If a daily reset is due but has not yet run, the backend
-        always performs a manual reset before returning the current day's
-        state.
+        WEB; X-Device-Android-Id optional). Each task's notificationEnabled and
+        notificationTime reflect the reminder for this task on the current
+        device only; when no reminder is configured for that device, or when
+        the device platform is WEB, notificationEnabled is false and
+        notificationTime is null. Shared task fields are cross-device. This
+        endpoint does not create or update devices. Conflicts: 409
+        DEVICE_PLATFORM_MISMATCH, DEVICE_MODEL_MISMATCH, or
+        DEVICE_ALREADY_REGISTERED (same rules as request-otp / preferences;
+        the latter includes the existing deviceId). On any of these conflicts,
+        no device or task changes are applied and no daily reset runs. For
+        DEVICE_PLATFORM_MISMATCH or DEVICE_MODEL_MISMATCH, the client
+        generates and persists a new installation UUID, then retries once.
+        Only for DEVICE_ALREADY_REGISTERED does the client adopt the
+        backend-returned deviceId, persist it as X-Device-Id, and retry this
+        request once. If a daily reset is due but has not yet run and there is
+        no device conflict, the backend always performs a manual reset before
+        returning the current day's state.
       operationId: getRecurringTasks
       security:
         - bearerAuth: [ ]
@@ -736,6 +769,7 @@ paths:
         - $ref: '#/components/parameters/XDeviceOsVersion'
         - $ref: '#/components/parameters/XDeviceBrowserName'
         - $ref: '#/components/parameters/XDeviceBrowserVersion'
+        - $ref: '#/components/parameters/XDeviceAndroidId'
       responses:
         '200':
           description: List of recurring tasks
@@ -748,7 +782,8 @@ paths:
         '400':
           description: >
             Bad Request (e.g. missing X-Device-Id or X-Device-Platform,
-            ANDROID/IOS without X-Device-Model, or invalid device header value).
+            ANDROID/IOS without X-Device-Model, invalid device header value, or
+            invalid X-Device-Android-Id format).
           content:
             application/json:
               schema:
@@ -774,19 +809,27 @@ paths:
         Creates a new daily recurring task. Device-header rules match
         PATCH /users/me/preferences: X-Device-Id and X-Device-Platform are
         required; X-Device-Model is required for ANDROID/IOS and optional for
-        WEB; other device metadata may be sent when known (omit unknowns). A
-        missing device for (userId, deviceId) is created; an existing device is
-        updated per metadata rules (omitted optionals do not overwrite). Device
-        change and task creation are atomic. Reminder settings in the body
-        apply only to this task on the current device; shared task data is
-        cross-device. Creating with reminder enabled queues upsert for that
-        device when its platform is ANDROID or IOS (ReminderCommandOutboxItem);
-        WEB targets never receive outbox entries. WEB does not support
-        reminders: notificationEnabled true or a non-empty notificationTime
-        yields 400 WEB_REMINDERS_NOT_SUPPORTED and rejects the entire request
-        with no partial changes. Omitted reminder fields, false, and null
-        remain allowed. WEB responses return notificationEnabled false and
-        notificationTime null.
+        WEB; X-Device-Android-Id and other device metadata may be sent when
+        known (omit unknowns). A missing device for (userId, deviceId) is
+        created; an existing device is updated per metadata rules (omitted
+        optionals do not overwrite). Device change and task creation are
+        atomic. Reminder settings in the body apply only to this task on the
+        current device; shared task data is cross-device. Creating with
+        reminder enabled queues upsert for that device when its platform is
+        ANDROID or IOS (ReminderCommandOutboxItem); WEB targets never receive
+        outbox entries. Conflicts: 409 DEVICE_PLATFORM_MISMATCH,
+        DEVICE_MODEL_MISMATCH, or DEVICE_ALREADY_REGISTERED (same rules as
+        request-otp / preferences; the latter includes the existing deviceId).
+        On any of these conflicts, no device, task, or outbox changes are
+        applied. For DEVICE_PLATFORM_MISMATCH or DEVICE_MODEL_MISMATCH, the
+        client generates and persists a new installation UUID, then retries
+        once. Only for DEVICE_ALREADY_REGISTERED does the client adopt the
+        backend-returned deviceId, persist it as X-Device-Id, and retry this
+        request once. WEB does not support reminders: notificationEnabled true
+        or a non-empty notificationTime yields 400 WEB_REMINDERS_NOT_SUPPORTED
+        and rejects the entire request with no partial changes. Omitted
+        reminder fields, false, and null remain allowed. WEB responses return
+        notificationEnabled false and notificationTime null.
       operationId: createRecurringTask
       security:
         - bearerAuth: [ ]
@@ -800,6 +843,7 @@ paths:
         - $ref: '#/components/parameters/XDeviceOsVersion'
         - $ref: '#/components/parameters/XDeviceBrowserName'
         - $ref: '#/components/parameters/XDeviceBrowserVersion'
+        - $ref: '#/components/parameters/XDeviceAndroidId'
       requestBody:
         required: true
         content:
@@ -816,9 +860,10 @@ paths:
         '400':
           description: >
             Bad Request (e.g. invalid body, missing X-Device-Id or
-            X-Device-Platform, ANDROID/IOS without X-Device-Model, or invalid
-            device header value), or WEB_REMINDERS_NOT_SUPPORTED when WEB sends
-            notificationEnabled true or a non-empty notificationTime.
+            X-Device-Platform, ANDROID/IOS without X-Device-Model, invalid
+            device header value, or invalid X-Device-Android-Id format), or
+            WEB_REMINDERS_NOT_SUPPORTED when WEB sends notificationEnabled true
+            or a non-empty notificationTime.
           content:
             application/json:
               schema:
@@ -846,13 +891,23 @@ paths:
       description: >
         Returns one recurring task owned by the authenticated user
         (e.g. when opening the edit sheet). Requires the same device context
-        headers as GET /recurring-tasks. notificationEnabled and
-        notificationTime are for this task on the current device only; when no
-        reminder is configured for that device, or when the device platform is
-        WEB, notificationEnabled is false and notificationTime is null. Does
-        not create or update devices. If a daily reset is due but has not yet
-        run, the backend always performs a manual reset before returning the
-        current day's state for this task.
+        headers as GET /recurring-tasks (including optional
+        X-Device-Android-Id). notificationEnabled and notificationTime are for
+        this task on the current device only; when no reminder is configured
+        for that device, or when the device platform is WEB,
+        notificationEnabled is false and notificationTime is null. Does not
+        create or update devices. Conflicts: 409 DEVICE_PLATFORM_MISMATCH,
+        DEVICE_MODEL_MISMATCH, or DEVICE_ALREADY_REGISTERED (same rules as
+        GET /recurring-tasks / preferences; the latter includes the existing
+        deviceId). On any of these conflicts, no device or task changes are
+        applied and no daily reset runs. For DEVICE_PLATFORM_MISMATCH or
+        DEVICE_MODEL_MISMATCH, the client generates and persists a new
+        installation UUID, then retries once. Only for
+        DEVICE_ALREADY_REGISTERED does the client adopt the backend-returned
+        deviceId, persist it as X-Device-Id, and retry this request once. If a
+        daily reset is due but has not yet run and there is no device
+        conflict, the backend always performs a manual reset before returning
+        the current day's state for this task.
       operationId: getRecurringTask
       security:
         - bearerAuth: [ ]
@@ -871,6 +926,7 @@ paths:
         - $ref: '#/components/parameters/XDeviceOsVersion'
         - $ref: '#/components/parameters/XDeviceBrowserName'
         - $ref: '#/components/parameters/XDeviceBrowserVersion'
+        - $ref: '#/components/parameters/XDeviceAndroidId'
       responses:
         '200':
           description: Recurring task found
@@ -881,7 +937,8 @@ paths:
         '400':
           description: >
             Bad Request (e.g. missing X-Device-Id or X-Device-Platform,
-            ANDROID/IOS without X-Device-Model, or invalid device header value).
+            ANDROID/IOS without X-Device-Model, invalid device header value, or
+            invalid X-Device-Android-Id format).
           content:
             application/json:
               schema:
@@ -913,12 +970,12 @@ paths:
         Updates title, description, status, or per-device notification settings
         of a recurring task. Device-header rules match PATCH
         /users/me/preferences (required id/platform; model required for
-        ANDROID/IOS; other metadata when known). A missing device is created;
-        an existing device is updated per metadata rules. Device change and
-        task update are atomic. Omitted notificationEnabled and
-        notificationTime leave the current device's reminder settings
-        unchanged; when sent, changes apply only to this task on the current
-        device. Shared task data remains cross-device.
+        ANDROID/IOS; X-Device-Android-Id and other metadata when known). A
+        missing device is created; an existing device is updated per metadata
+        rules. Device change and task update are atomic. Omitted
+        notificationEnabled and notificationTime leave the current device's
+        reminder settings unchanged; when sent, changes apply only to this
+        task on the current device. Shared task data remains cross-device.
         notificationEnabled and notificationTime stay directly on the task
         request and response; clients need not know any separate storage.
         Outbox production follows ReminderCommandOutboxItem for ANDROID/IOS
@@ -926,11 +983,19 @@ paths:
         time or used notification content) → upsert; disabling → cancel;
         time-only change while disabled → no upsert. WEB targets never receive
         outbox entries; a WEB request may still enqueue jobs for other
-        ANDROID/IOS devices when applicable. WEB does not support reminders:
-        notificationEnabled true or a non-empty notificationTime yields 400
-        WEB_REMINDERS_NOT_SUPPORTED and rejects the entire request with no
-        partial changes. Omitted reminder fields, false, and null remain
-        allowed.
+        ANDROID/IOS devices when applicable. Conflicts: 409
+        DEVICE_PLATFORM_MISMATCH, DEVICE_MODEL_MISMATCH, or
+        DEVICE_ALREADY_REGISTERED (same rules as request-otp / preferences;
+        the latter includes the existing deviceId). On any of these conflicts,
+        no device, task, or outbox changes are applied. For
+        DEVICE_PLATFORM_MISMATCH or DEVICE_MODEL_MISMATCH, the client
+        generates and persists a new installation UUID, then retries once.
+        Only for DEVICE_ALREADY_REGISTERED does the client adopt the
+        backend-returned deviceId, persist it as X-Device-Id, and retry this
+        request once. WEB does not support reminders: notificationEnabled true
+        or a non-empty notificationTime yields 400 WEB_REMINDERS_NOT_SUPPORTED
+        and rejects the entire request with no partial changes. Omitted
+        reminder fields, false, and null remain allowed.
       operationId: updateRecurringTask
       security:
         - bearerAuth: [ ]
@@ -949,6 +1014,7 @@ paths:
         - $ref: '#/components/parameters/XDeviceOsVersion'
         - $ref: '#/components/parameters/XDeviceBrowserName'
         - $ref: '#/components/parameters/XDeviceBrowserVersion'
+        - $ref: '#/components/parameters/XDeviceAndroidId'
       requestBody:
         required: true
         content:
@@ -965,9 +1031,10 @@ paths:
         '400':
           description: >
             Bad Request (e.g. invalid body, missing X-Device-Id or
-            X-Device-Platform, ANDROID/IOS without X-Device-Model, or invalid
-            device header value), or WEB_REMINDERS_NOT_SUPPORTED when WEB sends
-            notificationEnabled true or a non-empty notificationTime.
+            X-Device-Platform, ANDROID/IOS without X-Device-Model, invalid
+            device header value, or invalid X-Device-Android-Id format), or
+            WEB_REMINDERS_NOT_SUPPORTED when WEB sends notificationEnabled true
+            or a non-empty notificationTime.
           content:
             application/json:
               schema:
@@ -1001,14 +1068,22 @@ paths:
         Deletes the recurring task and its reminder settings for every device.
         UserDevice rows themselves remain; a missing calling device is created
         per the existing device-header rules (same as PATCH
-        /users/me/preferences). Device change and task deletion are atomic; on
-        conflict or error, no changes are applied. cancel is queued for every
-        ANDROID/IOS device that had a reminder for this task (not WEB); open
-        outbox entries for that notificationId are considered and identifiers
-        needed for cancel remain after the task is deleted
-        (ReminderCommandOutboxItem). A successful DELETE response confirms
-        backend deletion, not that Android/iOS has already removed the local
-        notifications.
+        /users/me/preferences, including optional X-Device-Android-Id). Device
+        change and task deletion are atomic; on conflict or error, no changes
+        are applied. Conflicts: 409 DEVICE_PLATFORM_MISMATCH,
+        DEVICE_MODEL_MISMATCH, or DEVICE_ALREADY_REGISTERED (same rules as
+        request-otp / preferences; the latter includes the existing deviceId).
+        On any of these conflicts, no device, task, or outbox changes are
+        applied. For DEVICE_PLATFORM_MISMATCH or DEVICE_MODEL_MISMATCH, the
+        client generates and persists a new installation UUID, then retries
+        once. Only for DEVICE_ALREADY_REGISTERED does the client adopt the
+        backend-returned deviceId, persist it as X-Device-Id, and retry this
+        request once. cancel is queued for every ANDROID/IOS device that had a
+        reminder for this task (not WEB); open outbox entries for that
+        notificationId are considered and identifiers needed for cancel remain
+        after the task is deleted (ReminderCommandOutboxItem). A successful
+        DELETE response confirms backend deletion, not that Android/iOS has
+        already removed the local notifications.
       operationId: deleteRecurringTask
       security:
         - bearerAuth: [ ]
@@ -1027,6 +1102,7 @@ paths:
         - $ref: '#/components/parameters/XDeviceOsVersion'
         - $ref: '#/components/parameters/XDeviceBrowserName'
         - $ref: '#/components/parameters/XDeviceBrowserVersion'
+        - $ref: '#/components/parameters/XDeviceAndroidId'
       responses:
         '204':
           description: >
@@ -1038,7 +1114,8 @@ paths:
         '400':
           description: >
             Bad Request (e.g. missing X-Device-Id or X-Device-Platform,
-            ANDROID/IOS without X-Device-Model, or invalid device header value).
+            ANDROID/IOS without X-Device-Model, invalid device header value, or
+            invalid X-Device-Android-Id format).
           content:
             application/json:
               schema:
@@ -1625,30 +1702,67 @@ components:
         when available. Omitted values do not overwrite a stored browserVersion;
         a newly created device without this header has browserVersion null.
       example: '131.0.6778.86'
+    XDeviceAndroidId:
+      name: X-Device-Android-Id
+      in: header
+      required: false
+      schema:
+        type: string
+        pattern: '^[0-9a-f]{64}$'
+      description: >
+        Optional Android re-recognition hash. Android clients send it only when
+        available; WEB and iOS omit it. Value is the SHA-256 digest of the
+        Android ID after lowercasing and UTF-8 encoding, as a 64-character
+        lowercase hex string. Never send the raw Android ID. Without this
+        header, device management continues via deviceId only. Recognition key
+        is (userId, platform, androidIdHash); manufacturer and model are not
+        part of that key. When that combination already exists with a different
+        deviceId, every endpoint that accepts this header returns 409
+        DEVICE_ALREADY_REGISTERED with the existing deviceId, applies no
+        partial changes, and does not send an OTP when applicable. Unlike
+        platform/model mismatch (where the client generates a new installation
+        UUID), only this conflict requires the client to adopt the
+        backend-returned deviceId, persist it as X-Device-Id, and retry the
+        same request once. Existing devices without a hash may receive it when
+        the device association matches. The hash is a re-recognition signal,
+        not an authentication proof. Existing device ids are returned in this
+        conflict by design, including before OTP verification on request-otp.
+      example: 'a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a'
 
   responses:
     AuthDeviceConflict:
       description: >
-        Device conflict for (userId, deviceId). DEVICE_PLATFORM_MISMATCH when
-        the stored platform differs. DEVICE_MODEL_MISMATCH when both stored and
-        submitted model are present and differ; missing model on either side
-        does not conflict. No user or device changes are applied; on login a
-        valid OTP is not consumed. Clients generate and persist a new
-        installation UUID, then retry the same request once with that new
-        X-Device-Id. Do not retry indefinitely. Used by OTP auth endpoints,
-        PATCH /users/me/preferences, and recurring-task endpoints.
+        Device conflict on any endpoint that accepts device headers.
+        DEVICE_PLATFORM_MISMATCH when the stored platform for (userId, deviceId)
+        differs. DEVICE_MODEL_MISMATCH when both stored and submitted model are
+        present and differ; missing model on either side does not conflict.
+        DEVICE_ALREADY_REGISTERED when (userId, platform, androidIdHash)
+        matches an existing device with a different deviceId; response includes
+        that deviceId (including on request-otp, before OTP verification). No
+        user or device changes are applied; on request-otp no OTP is sent; on
+        login a valid OTP is not consumed. Client retry differs by code: for
+        DEVICE_PLATFORM_MISMATCH or DEVICE_MODEL_MISMATCH, generate and persist
+        a new installation UUID, then retry once; only for
+        DEVICE_ALREADY_REGISTERED adopt the backend-returned deviceId, persist
+        it as X-Device-Id, and retry the same request once. Do not retry
+        indefinitely. Used by OTP auth endpoints, PATCH /users/me/preferences,
+        and recurring-task endpoints — no exceptions.
       content:
         application/json:
           schema:
             oneOf:
               - $ref: '#/components/schemas/DevicePlatformMismatchError'
               - $ref: '#/components/schemas/DeviceModelMismatchError'
+              - $ref: '#/components/schemas/DeviceAlreadyRegisteredError'
     RecurringTaskWriteConflict:
       description: >
         Conflict on a recurring-task write (POST /recurring-tasks,
         PATCH|DELETE /recurring-tasks/{id}). Either a device conflict
-        (DEVICE_PLATFORM_MISMATCH or DEVICE_MODEL_MISMATCH; same rules as
-        AuthDeviceConflict) or DAILY_RESET_REQUIRED (same rules as
+        (DEVICE_PLATFORM_MISMATCH, DEVICE_MODEL_MISMATCH, or
+        DEVICE_ALREADY_REGISTERED; same rules and client retry behavior as
+        AuthDeviceConflict — new client-generated installation UUID for
+        platform/model mismatch; adopt backend-returned deviceId only for
+        DEVICE_ALREADY_REGISTERED) or DAILY_RESET_REQUIRED (same rules as
         DailyResetConflict). No device or task changes are applied.
       content:
         application/json:
@@ -1656,6 +1770,7 @@ components:
             oneOf:
               - $ref: '#/components/schemas/DevicePlatformMismatchError'
               - $ref: '#/components/schemas/DeviceModelMismatchError'
+              - $ref: '#/components/schemas/DeviceAlreadyRegisteredError'
               - $ref: '#/components/schemas/DailyResetConflictError'
     DailyResetConflict:
       description: >
@@ -1925,6 +2040,7 @@ components:
         - osVersion
         - browserName
         - browserVersion
+        - androidIdHash
         - dailyReviewNotificationEnabled
         - dailyReviewNotificationTime
       properties:
@@ -1936,6 +2052,17 @@ components:
           example: '6f1d2c3a-8b4e-4f91-9c0a-1e2d3f4a5b6c'
         platform:
           $ref: '#/components/schemas/DevicePlatform'
+        androidIdHash:
+          type: string
+          nullable: true
+          pattern: '^[0-9a-f]{64}$'
+          description: >
+            SHA-256 hash of the Android ID (lowercase UTF-8 input) from
+            X-Device-Android-Id. Null when never reported. Used with userId and
+            platform for re-recognition only; not an authentication proof.
+            Omitting the header does not clear a stored value; a matching
+            device without a hash may receive one later.
+          example: 'a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a'
         appVersion:
           type: string
           minLength: 1
@@ -2364,6 +2491,44 @@ components:
               example: >
                 Device model does not match the stored device.
                 Generate a new installation id and retry once.
+
+    DeviceAlreadyRegisteredError:
+      allOf:
+        - $ref: '#/components/schemas/ErrorResponse'
+        - type: object
+          description: >
+            (userId, platform, androidIdHash) already maps to another deviceId.
+            Returned by every endpoint that accepts X-Device-Android-Id,
+            including POST /auth/request-otp (no OTP sent) and
+            POST /auth/login-with-otp (OTP not consumed). No partial changes.
+            Unlike DEVICE_PLATFORM_MISMATCH / DEVICE_MODEL_MISMATCH (client
+            generates a new installation UUID), the client must adopt this
+            response's deviceId, persist it as X-Device-Id, and retry the same
+            request once.
+          required: [ statusCode, error, message, code, deviceId ]
+          properties:
+            statusCode:
+              type: integer
+              enum: [ 409 ]
+            code:
+              type: string
+              enum: [ DEVICE_ALREADY_REGISTERED ]
+            error:
+              type: string
+              example: Conflict
+            message:
+              type: string
+              example: >
+                This Android installation is already registered under another
+                device id. Persist the returned deviceId and retry once.
+            deviceId:
+              type: string
+              minLength: 1
+              description: >
+                Previously registered durable device id for this
+                (userId, platform, androidIdHash). Client must persist and use
+                it as X-Device-Id on retry.
+              example: '6f1d2c3a-8b4e-4f91-9c0a-1e2d3f4a5b6c'
 
     OutboxRevisionMismatchError:
       allOf:
